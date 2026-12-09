@@ -8,7 +8,7 @@
 #
 # The base is pinned by digest so a re-pushed tag cannot change what runs. Dependabot
 # opens a PR when Alpine publishes a new 3.24 image; review it like any other change.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
 # Package versions are not pinned: Alpine replaces old versions in its repository, so pins
 # would break the build, and the newest version is the one with the security fixes. The
