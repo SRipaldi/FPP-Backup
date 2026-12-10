@@ -15,7 +15,7 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 # repository is signed and verified by apk; the base image above is pinned.
 # hadolint ignore=DL3018
 RUN apk upgrade --no-cache \
- && apk add --no-cache bash util-linux sfdisk losetup rsync e2fsprogs dosfstools
+ && apk add --no-cache bash util-linux sfdisk losetup rsync e2fsprogs e2fsprogs-extra dosfstools
 
 # build_image.sh passes the script to run.
 ENTRYPOINT ["bash", "-euo", "pipefail", "-c"]
