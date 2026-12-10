@@ -31,6 +31,14 @@ ROOTFS_SH="$STAGE.rootfs.sh"
 [ -f "$ROOTFS_SH" ] || { echo "no $ROOTFS_SH; re-run stage_card.py" >&2; exit 1; }
 [ "$STOCK" != "$OUT" ] || { echo "refusing to write over the stock image" >&2; exit 1; }
 
+# The image grows to hold the stage when the stock root filesystem is too small, so
+# the Mac needs room for the stock image plus the stage (and a margin).
+STAGE_KB=$(du -sk "$STAGE" | awk '{print $1}')
+STOCK_KB=$(( $(stat -f %z "$STOCK") / 1024 ))
+FREE_KB=$(df -k "$(dirname "$OUT")" | awk 'NR==2 {print $4}')
+NEED_KB=$(( STOCK_KB + STAGE_KB + 2 * 1024 * 1024 ))
+[ "$FREE_KB" -ge "$NEED_KB" ] || { echo "not enough free space on the Mac: need $(( NEED_KB / 1024 / 1024 )) GB, have $(( FREE_KB / 1024 / 1024 )) GB" >&2; exit 1; }
+
 # APFS clone: instant, and the stock file stays untouched.
 rm -f "$OUT"
 cp -c "$STOCK" "$OUT"
@@ -41,15 +49,43 @@ docker run --rm --privileged \
     "$BUILDER_IMAGE" '
 IMG=/img/out.img
 # Partition 1 = FAT boot, last Linux (83) partition = root.
-read BOOT_START BOOT_SIZE < <(sfdisk -d $IMG | awk -F"[=,]" "/type=c/ {print \$2+0, \$4+0; exit}")
-read ROOT_START ROOT_SIZE < <(sfdisk -d $IMG | awk -F"[=,]" "/type=83/ {s=\$2+0; z=\$4+0} END {print s, z}")
+parts() {
+    read BOOT_START BOOT_SIZE < <(sfdisk -d $IMG | awk -F"[=,]" "/type=c/ {print \$2+0, \$4+0; exit}")
+    read ROOT_N ROOT_START ROOT_SIZE < <(sfdisk -d $IMG | awk -F"[=,]" "/type=83/ {n=\$1; s=\$2+0; z=\$4+0} END {sub(/ :.*/, \"\", n); sub(/.*[^0-9]/, \"\", n); print n, s, z}")
+}
+parts
 BOOT=$(losetup -f --show -o $((BOOT_START*512)) --sizelimit $((BOOT_SIZE*512)) $IMG)
 ROOT=$(losetup -f --show -o $((ROOT_START*512)) --sizelimit $((ROOT_SIZE*512)) $IMG)
 # set -e applies inside the trap too, so each cleanup step must not fail.
-trap "umount -q /mnt/boot /mnt/root 2>/dev/null || true; losetup -d $BOOT $ROOT 2>/dev/null || true" EXIT
+cleanup() { umount -q /mnt/boot /mnt/root 2>/dev/null || true; losetup -d $BOOT $ROOT 2>/dev/null || true; }
+trap cleanup EXIT
 
 mkdir -p /mnt/boot /mnt/root
 mount $ROOT /mnt/root
+
+# A stock image has a few GB of root filesystem; a controller with many sequences
+# needs more. The root partition is the last one, so the file, the partition and
+# the filesystem can grow at the end. Margin: 1 GB plus 3% of the stage.
+STAGE_KB=$(du -sk /stage | cut -f1)
+AVAIL_KB=$(df -kP /mnt/root | awk "NR==2 {print \$4}")
+WANT_KB=$(( STAGE_KB + STAGE_KB * 3 / 100 + 1024 * 1024 ))
+if [ "$WANT_KB" -gt "$AVAIL_KB" ]; then
+    [ "$(sfdisk -d $IMG | grep -c "start=")" -eq "$ROOT_N" ] || { echo "root is not the last partition; cannot grow it" >&2; exit 1; }
+    GROW_KB=$(( WANT_KB - AVAIL_KB ))
+    echo "root filesystem has $(( AVAIL_KB / 1024 )) MB free, the stage needs $(( WANT_KB / 1024 )) MB: growing the image by $(( GROW_KB / 1024 )) MB"
+    umount /mnt/root
+    losetup -d $ROOT
+    # BusyBox truncate takes no "+size"; whole MiB keeps the partition end aligned.
+    truncate -s $(( ( $(stat -c %s $IMG) / 1048576 + GROW_KB / 1024 + 1 ) * 1048576 )) $IMG
+    echo ",+" | sfdisk -q -N $ROOT_N --no-reread --no-tell-kernel $IMG
+    parts
+    ROOT=$(losetup -f --show -o $((ROOT_START*512)) --sizelimit $((ROOT_SIZE*512)) $IMG)
+    e2fsck -fp $ROOT >/dev/null
+    resize2fs $ROOT >/dev/null 2>&1
+    mount $ROOT /mnt/root
+    echo "root filesystem now: $(df -h /mnt/root | awk "NR==2 {print \$2\" total, \"\$4\" free\"}")"
+fi
+
 mount $BOOT /mnt/boot
 MEDIA=/mnt/root/home/fpp/media
 [ -d $MEDIA/config ] || { echo "not an FPP image: no $MEDIA/config" >&2; exit 1; }
